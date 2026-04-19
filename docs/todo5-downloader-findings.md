@@ -158,11 +158,31 @@ reason: "Downloader returned non-PDF (likely paywall HTML)".
 | pdftotext path exercised | NOT TESTED — pdftotext not installed |
 | Wiley file naming bug | FIXED — magic-byte check replaces *.pdf glob |
 
-**Overall: CONDITIONAL PASS**
+**Overall: CONDITIONAL PASS → pdftotext gap CLOSED (2026-04-19)**
 
-The core Downloader fallback path works correctly for arXiv (open-access PDFs). The Read tool fallback for pdftotext-absent machines also works. The unverifiable gate fires correctly on failure. Error string mappings have been corrected.
+The core Downloader fallback path works correctly for arXiv (open-access PDFs). The unverifiable gate fires correctly on failure. Error string mappings have been corrected. pdftotext path now validated (see Gap 1 resolution below).
 
-Remaining gaps before Step D can be called fully validated:
-1. Test pdftotext path (install poppler: `brew install poppler`)
+Remaining gaps:
+1. ~~Test pdftotext path~~ — CLOSED (2026-04-19); see below
 2. ~~Fix Wiley/ACM/IEEE file extension glob issue~~ — FIXED (magic-byte check, 2026-04-19)
-3. Configure auth cookies to test Springer/Elsevier/Oxford coverage
+3. Configure auth cookies to test Springer/Elsevier/Oxford coverage — see `docs/gap2-auth-cookies.md`
+
+---
+
+## Gap 1 Resolution — pdftotext path (2026-04-19)
+
+**Install:** `brew install poppler` (26.04.0)
+
+**Test:** Step B (Local PDF via children) on both Hawthorne test papers.
+
+| PDF | EXIT | Word count | Section keywords | Quality gate |
+|---|---|---|---|---|
+| Leung et al. 2003 (BJOG) | 0 | 2,962 | PRESENT (Methods, Results, Discussion) | PASS |
+| Wickström & Bendix 2000 | 0 | 3,835 | PRESENT | PASS |
+
+**Command tested (exact skill form):**
+```bash
+pdftotext -- "{file_path}" - 2>/dev/null; echo "PDFTOTEXT_EXIT:$?"
+```
+
+**Result:** Clean text extraction, sentinel line stripping works, quality gate passes on both PDFs. The pdftotext branch is fully validated. No changes to skill file required.
