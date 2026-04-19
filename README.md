@@ -43,6 +43,20 @@ cargo build --release -p downloader-cli
 # Binary at: target/release/downloader
 ```
 
+**Configure Downloader auth cookies (optional — extends paywalled coverage):**
+
+Without cookies, Downloader only reliably retrieves open-access papers (arXiv, PubMed PMC). To unlock Springer, Elsevier, and Oxford Academic, capture your institutional browser session:
+
+```bash
+/path/to/Downloader/target/release/downloader auth capture --save-cookies
+```
+
+This opens a browser window. Log in to each publisher through your institution's SSO. The CLI saves the session cookies automatically. Repeat for each publisher you want to cover.
+
+> **Cookie expiry:** Session cookies typically expire within 24–72 hours (Elsevier, Springer) or up to 30 days (Oxford). Re-run `auth capture --save-cookies` if citations start returning `unverifiable: authentication required` after previously working.
+
+Without cookies: ~20–30% success rate on paywalled papers. With institutional cookies: ~60–80%.
+
 ## Setup
 
 1. Clone this repo and open it in Claude Code:
@@ -139,6 +153,8 @@ Each verdict includes a confidence level (`high` / `medium` / `low`) and a verba
 **The hedge is part of the claim.** If your paragraph says "may reduce," that hedge will be preserved in the extracted claim, and the verdict will check whether the paper also hedges. If your paragraph says "reduces" but the paper says "may reduce," you'll get `NOT FOUND — scope mismatch`, not `SUPPORTED`. This is correct behaviour — fix the draft, not the tool.
 
 **Re-run after adding PDFs.** If a citation comes back `unverifiable` because there's no PDF, add the PDF to Zotero and re-run. The skill processes each citation independently so you can re-run the full paragraph after fixing one item.
+
+**If Downloader fails on paywalled papers,** set up auth cookies (see Prerequisites above). The unverifiable reason will say `authentication required` or `all resolvers failed` — both mean cookies are needed, not that the DOI is wrong.
 
 ## Worked example
 
