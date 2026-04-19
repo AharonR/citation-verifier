@@ -25,7 +25,8 @@ JSON result (not the full paper text) in working memory before processing the ne
    - Every marker in the paragraph must appear in the table. If not: stop and report the missing marker.
    - No duplicate marker keys.
    - Zotero item ID must be non-empty.
-4. Truncate (or create) `verify-report.md` and write the report header:
+4. If `verify-report.md` already exists, rename it to `verify-report.bak.md` (Bash: `mv -f verify-report.md verify-report.bak.md`). This preserves the last good report in case the current run fails mid-way.
+5. Create `verify-report.md` and write the report header:
 
 ```
 # Citation Verification Report
@@ -36,7 +37,7 @@ Citations to verify: {N}
 ---
 ```
 
-5. Log: `Loaded {N} citations. Starting verification.`
+6. Log: `Loaded {N} citations. Starting verification.`
 
 **STOP. Do not proceed to Stage 1 until all {N} markers validated.**
 
@@ -132,7 +133,8 @@ For each PDF attachment:
   - Accept linkMode == "imported_file" OR "linked_file" (both can be local)
   - Check file_path is a local filesystem path (starts with / or ~, not zotero://)
   - If valid:
-      Bash (timeout=30000ms): pdftotext "{file_path}" - 2>/dev/null; echo "PDFTOTEXT_EXIT:$?"
+      Guard: if file_path contains any of $ ` ; | < > ( ) then skip to Read tool fallback.
+      Bash (timeout=30000ms): pdftotext -- "{file_path}" - 2>/dev/null; echo "PDFTOTEXT_EXIT:$?"
       Strip the last line ("PDFTOTEXT_EXIT:N") from stdout.
       extracted_text = stdout minus the sentinel line.
       If EXIT:0 AND extracted_text passes full-text quality gate:
@@ -180,27 +182,43 @@ Extract identifier in order:
   3. metadata.url field: match arxiv.org, doi.org, or persistent URL
 
 If identifier found:
+  Guard: if identifier contains any of $ ` ; | < > ( ) then:
+    verdict = unverifiable; reason = "identifier contains unsafe characters"; Go to Stage 4
   slug = marker lowercased, alphanumeric only (e.g. smith2022)
+  outdir = /tmp/cv_{slug}
+  Bash: mkdir -p {outdir}
   Bash (use Bash tool timeout parameter = 30000ms; macOS has no built-in timeout command):
-    downloader "{identifier}" --output /tmp/cv_{slug}.pdf 2>&1; echo "EXIT:$?"
-  If the Bash call exceeds 30s (tool timeout), treat as: reason = "download timeout (30s)"
+    /Users/ar2463/Documents/GitHub/Downloader/target/release/downloader --output-dir {outdir} "{identifier}" 2>&1; echo "EXIT:$?"
+   The PATH version at /Users/ar2463/.cargo/bin/downloader is an older build that does not support --output-dir.)
+  If the Bash call exceeds 30s (tool timeout), treat as: reason = "download timeout (30s)";
+    cleanup: Bash: rm -rf {outdir}; Go to Stage 4
 
-  Parse output: if EXIT:0, check file integrity:
-    Bash: wc -c < /tmp/cv_{slug}.pdf
+  Exit code interpretation:
+    EXIT:0 = all items succeeded
+    EXIT:1 = partial success (some failed) — treat as failure for single-item download
+    EXIT:2 = complete failure
+
+  Parse output: if EXIT:0, find downloaded file:
+    Bash: ls {outdir}/ 2>/dev/null | head -1
+    If no file found: cleanup; verdict = unverifiable; reason = "Downloader returned no file"
+    pdf_path = {outdir}/{filename}
+    Bash: head -c 5 "{pdf_path}" | grep -q '%PDF' && echo "IS_PDF" || echo "NOT_PDF"
+    If NOT_PDF: cleanup; verdict = unverifiable; reason = "Downloader returned non-PDF (likely paywall HTML)"
+    Bash: wc -c < "{pdf_path}"
     If bytes < 1000: cleanup; verdict = unverifiable; reason = "PDF empty (< 1KB)"
 
   If file OK:
-    Bash (timeout=30000ms): pdftotext /tmp/cv_{slug}.pdf - 2>/dev/null; echo "PDFTOTEXT_EXIT:$?"
+    Bash (timeout=30000ms): pdftotext -- "{pdf_path}" - 2>/dev/null; echo "PDFTOTEXT_EXIT:$?"
     Strip sentinel line; extracted_text = remaining stdout.
     If EXIT:0 AND extracted_text passes full-text quality gate:
       Log: "  → Downloader (pdftotext): {word_count} words"
-      Bash: rm -f /tmp/cv_{slug}.pdf   ← cleanup
+      Bash: rm -rf {outdir}   ← cleanup
       retrieval_method = "Downloader + pdftotext"
       partial_context = false
       Go to Stage 3
     Else:
-      Read /tmp/cv_{slug}.pdf   ← Read tool fallback
-      Bash: rm -f /tmp/cv_{slug}.pdf   ← cleanup (always, regardless of Read outcome)
+      Read {pdf_path}   ← Read tool fallback
+      Bash: rm -rf {outdir}   ← cleanup (always, regardless of Read outcome)
       Log: "  → Downloader (Read tool): {word_count} words"
       If passes full-text quality gate:
         retrieval_method = "Downloader + Read tool"
@@ -211,12 +229,14 @@ If identifier found:
         reason = "full text unavailable after download (gate failed)"
         Go to Stage 4
 
-  Downloader error mapping:
-    timeout or EXIT:124  → reason = "download timeout (30s)"
-    "403" in output      → reason = "paywalled, not in resolver coverage"
-    "404" in output      → reason = "DOI not found or invalid"
-    other non-zero exit  → reason = "Downloader error: {first line of output}"
-  → verdict = unverifiable; go to Stage 4
+  Downloader error mapping (non-zero exit or no PDF):
+    Bash call timeout (tool timeout exceeded)             → reason = "download timeout (30s)"
+    EXIT:1 or EXIT:2, "authentication required" in output → reason = "paywalled, not in resolver coverage"
+    EXIT:1 or EXIT:2, "all resolvers failed" in output   → reason = "DOI not found or resolver unavailable"
+    EXIT:1 or EXIT:2, other                              → reason = "Downloader error: {first line of output}"
+  Note: The strings "NeedsAuth" and "404" do NOT appear in actual Downloader output (verified 2026-04-18).
+  The actual auth-required message contains "authentication required"; resolver failures contain "all resolvers failed".
+  → verdict = unverifiable; Bash: rm -rf {outdir}; go to Stage 4
 
 If no identifier found:
   → verdict = unverifiable; reason = "no DOI or URL in Zotero metadata"
@@ -303,6 +323,9 @@ EVIDENCE QUOTE RULES:
 - If only paraphrase possible: write [paraphrase from p. X] and reduce confidence one level.
 - For `not_found` with `no_relevant_passage`: if truly no relevant passage exists, set
   evidence_quote to null. Do not fabricate or force-fit an unrelated quote.
+- SELF-CHECK (required): Before outputting evidence_quote, verify the exact string appears
+  verbatim in the PAPER TEXT above. If you cannot locate it character-for-character, set
+  evidence_quote to null and set confidence to "low".
 
 ---
 
@@ -451,3 +474,5 @@ After all {N} citations, append to `verify-report.md`:
 ```
 
 Log: `Done. Report written to verify-report.md`
+
+Bash: `rm -f verify-report.bak.md`   ← delete backup only after successful completion
